@@ -6,7 +6,7 @@ from .. import _reg_set, _reg_get
 ST_ImageEditor：
     图像编码 / 纯文本编码一体化节点。
     - 无图像输入时直接当作文本编码器使用（VAE 也可不接）
-    - 三种模式：
+    - 四种模式：
         flux2klein     — 左上放置（右下补边），无视觉编码，reference_latents 仅写正面
         qwenedit-krea2 — 左上放置（右下补边），视觉编码（带 llama_template），
                          reference_latents 仅写正面
@@ -15,6 +15,7 @@ ST_ImageEditor：
               按短边 vis_res 编码，采样后编辑对齐节点放大回图像1原尺寸
             · 不同尺寸（宽/高均>0 且与图像1不同）→ 扩图：每张参考图 fit-within
               居中贴纯黑画布，视觉塔+VAE 整张画布编码，输出即输入画布尺寸
+        mossedit       — 复用 qwenimage21 的参考条件和尺寸处理，使用 MOSS 的 128 通道空 latent
 
     flux2klein / qwenedit-krea2 共用 _prepare_reference_latent：
         fit-within 等比缩放 → 黑色画布左上放置 → VAE encode
@@ -46,6 +47,7 @@ _MODE_SPECS = {
     "flux2klein":  (128, 16, 4),
     "qwenedit-krea2": (16, 8, 5),    # Wan 3D VAE：单图 encode 为 5D [B,C,F,H,W]
     "qwenimage21": (64, 16, 4),
+    "mossedit": (128, 16, 4),
 }
 
 _EMPTY_PAD_INFO = {"x": 0, "y": 0, "width": 0, "height": 0, "scale_by": 1.0, "target_w": 0, "target_h": 0}
@@ -269,8 +271,8 @@ class ST_ImageEditor(io.ComfyNode):
 Flux 2 Klein 与 Qwen Image Krea2
 flux2klein 使用文本编码，qwenedit-krea2 使用视觉编码和编辑模板；两者都将参考图放在画布左上角并在右下补边，目标宽高请填至少 32。
 
-QwenImage 2.1
-qwenimage21 用首张已连接参考图判断编辑或扩图。宽高任一为 0，或目标尺寸与参考图各自取整到 32 的倍数后相同，则走普通编辑。否则将参考图居中补边至目标画布。无参考图时，宽或高填 0 的对应边按 1024 处理。
+QwenImage 2.1 与 Moss-Image-Edit
+qwenimage21 和 mossedit 用首张已连接参考图判断编辑或扩图。宽高任一为 0，或目标尺寸与参考图各自取整到 32 的倍数后相同，则走普通编辑。否则将首张参考图居中补边至采样画布。无参考图时，宽或高填 0 的对应边按 1024 处理。mossedit 复用 qwenimage21 的参考条件，空 Latent 使用 MOSS 的 128 通道格式。
 
 遮罩与输出
 可选遮罩：白色区域参与重绘，黑色区域限制去噪。
@@ -286,13 +288,13 @@ qwenimage21 用首张已连接参考图判断编辑或扩图。宽高任一为 0
                 io.String.Input("正面提示词", multiline=True, dynamic_prompts=True),
                 io.String.Input("负面提示词", multiline=True, dynamic_prompts=True),
                 io.Combo.Input("对齐模式",
-                               options=["flux2klein", "qwenedit-krea2", "qwenimage21"],
+                               options=["flux2klein", "qwenedit-krea2", "qwenimage21", "mossedit"],
                                default="flux2klein",
-                               tooltip="按模型选择 Flux 2 Klein、Qwen Image Krea2 或 QwenImage 2.1 的处理模式。"),
+                               tooltip="按模型选择 Flux 2 Klein、Qwen Image Krea2、QwenImage 2.1 或 Moss-Image-Edit 的处理模式。"),
                 io.Int.Input("生成图像宽度", default=1024, min=0, max=16384, step=8,
-                             tooltip="qwenimage21：有参考图时宽高任一填 0，或按 32 对齐后与首张参考图尺寸相同，即普通编辑；否则用填写的宽高作为扩图目标。无图时此项填 0 按 1024 处理。其他模式请填至少 32。"),
+                             tooltip="qwenimage21 / mossedit：有参考图时宽高任一填 0，或按 32 对齐后与首张参考图尺寸相同，即普通编辑；否则用填写的宽高作为扩图目标。无图时此项填 0 按 1024 处理。其他模式请填至少 32。"),
                 io.Int.Input("生成图像高度", default=1024, min=0, max=16384, step=8,
-                             tooltip="qwenimage21：有参考图时宽高任一填 0，或按 32 对齐后与首张参考图尺寸相同，即普通编辑；否则用填写的宽高作为扩图目标。无图时此项填 0 按 1024 处理。其他模式请填至少 32。"),
+                             tooltip="qwenimage21 / mossedit：有参考图时宽高任一填 0，或按 32 对齐后与首张参考图尺寸相同，即普通编辑；否则用填写的宽高作为扩图目标。无图时此项填 0 按 1024 处理。其他模式请填至少 32。"),
             ],
             outputs=[
                 io.Conditioning.Output("正面输出"),
@@ -318,11 +320,10 @@ qwenimage21 用首张已连接参考图判断编辑或扩图。宽高任一为 0
                 clip, vae, input_images, 正面提示词, 负面提示词,
                 生成图像宽度, 生成图像高度, mask
             )
-        elif 对齐模式 == "qwenimage21":
-            # 入口检测同尺寸（纯编辑）/不同尺寸（扩图），传原始 图片 dict 保留编号槽位
+        elif 对齐模式 in ("qwenimage21", "mossedit"):
             result = cls._process_qwen21(
                 clip, vae, 图片, 正面提示词, 负面提示词,
-                生成图像宽度, 生成图像高度, mask
+                生成图像宽度, 生成图像高度, mask, mode=对齐模式
             )
 
         # 把元信息登记到 registry（用 id(positive_out) 做 key，因为 conditioning 是 Python list 不能打属性）
@@ -465,47 +466,40 @@ qwenimage21 用首张已连接参考图判断编辑或扩图。宽高任一为 0
                 negative_out = node_helpers.conditioning_set_values(negative_out, cond_updates, append=True)
         return (positive_out, negative_out, latent_out, pad_info)
 
+    @staticmethod
+    def _ordered_reference_images(images_map):
+        return [image for _, image in sorted(
+            (images_map or {}).items(),
+            key=lambda item: int("".join(ch for ch in item[0] if ch.isdigit()) or 0),
+        ) if image is not None]
+
+    @staticmethod
+    def _is_outpaint(first_img, ref_width, ref_height):
+        if not ref_width or not ref_height:
+            return False
+        orig_h, orig_w = first_img.shape[1:3]
+        return tuple(max(32, round(size / 32) * 32) for size in (ref_width, ref_height)) != (
+            max(32, round(orig_w / 32) * 32), max(32, round(orig_h / 32) * 32))
+
     @classmethod
-    def _process_qwen21(cls, clip, vae, images_map, positive_prompt, negative_prompt, ref_width, ref_height, mask=None):
+    def _process_qwen21(cls, clip, vae, images_map, positive_prompt, negative_prompt, ref_width, ref_height, mask=None, *, mode="qwenimage21"):
         """qwenimage21 入口：先检测同尺寸 / 不同尺寸，再分发到两套完全独立的处理。
 
         同尺寸（宽高输入任一为 0，或输入尺寸与图像1一致）→ _process_qwen21_edit
         不同尺寸（输入宽高均 >0 且与图像1尺寸不同）      → _process_qwen21_outpaint
         """
-        images_map = images_map or {}
-        ordered_keys = sorted(
-            images_map.keys(),
-            key=lambda k: int("".join(ch for ch in k if ch.isdigit()) or 0),
-        )
-        imgs = [images_map[k] for k in ordered_keys if images_map.get(k) is not None]
-
-        if not imgs:
+        imgs = cls._ordered_reference_images(images_map)
+        if not imgs or not cls._is_outpaint(imgs[0], ref_width, ref_height):
             return cls._process_qwen21_edit(
                 clip, vae, images_map, positive_prompt, negative_prompt,
-                ref_width, ref_height, mask)
-
-        first_img = imgs[0]
-        orig_h, orig_w = int(first_img.shape[1]), int(first_img.shape[2])
-        ow = max(32, round(orig_w / 32) * 32)
-        oh = max(32, round(orig_h / 32) * 32)
-
-        if ref_width and ref_width > 0 and ref_height and ref_height > 0:
-            cw = max(32, round(ref_width / 32) * 32)
-            ch = max(32, round(ref_height / 32) * 32)
-        else:
-            cw, ch = ow, oh
-
-        if (cw, ch) == (ow, oh):
-            return cls._process_qwen21_edit(
-                clip, vae, images_map, positive_prompt, negative_prompt,
-                ref_width, ref_height, mask)
+                ref_width, ref_height, mask, mode=mode)
 
         return cls._process_qwen21_outpaint(
             clip, vae, images_map, positive_prompt, negative_prompt,
-            ref_width, ref_height, mask)
+            ref_width, ref_height, mask, mode=mode)
 
     @classmethod
-    def _process_qwen21_edit(cls, clip, vae, images_map, positive_prompt, negative_prompt, ref_width, ref_height, mask=None):
+    def _process_qwen21_edit(cls, clip, vae, images_map, positive_prompt, negative_prompt, ref_width, ref_height, mask=None, *, mode="qwenimage21"):
         """qwenimage21 纯编辑模式（独立）。
 
         参考图按短边 vis_res（1024~2560）等比缩放后交官方 TextEncodeQwenImage21 编码，
@@ -519,7 +513,7 @@ qwenimage21 用首张已连接参考图判断编辑或扩图。宽高任一为 0
         )
         official_images = {f"image_{i + 1}": images_map.get(k)
                            for i, k in enumerate(ordered_keys)}
-        channels, vae_unit, _ = _MODE_SPECS["qwenimage21"]  # 64 / 16 / 4
+        channels, vae_unit, latent_dim = _MODE_SPECS[mode]
 
         # 无图纯文本：官方编码，零 latent 取宽高输入框
         if not any(images_map.get(k) is not None for k in ordered_keys):
@@ -551,6 +545,9 @@ qwenimage21 用首张已连接参考图判断编辑或扩图。宽高任一为 0
             vae=vae, resolution=vis_res, images=official_images)
         positive, negative, latent_out = out[0], out[1], out[2]
         zero = latent_out["samples"]
+        if zero.shape[1] != channels:
+            latent_out["samples"] = zero = _empty_latent(
+                channels, zero.shape[-1] * vae_unit, zero.shape[-2] * vae_unit, vae_unit, latent_dim)
         scaled_w, scaled_h = zero.shape[-1] * vae_unit, zero.shape[-2] * vae_unit
 
         if mask is not None:
@@ -570,7 +567,7 @@ qwenimage21 用首张已连接参考图判断编辑或扩图。宽高任一为 0
         return (positive, negative, latent_out, pad_info)
 
     @classmethod
-    def _process_qwen21_outpaint(cls, clip, vae, images_map, positive_prompt, negative_prompt, ref_width, ref_height, mask=None):
+    def _process_qwen21_outpaint(cls, clip, vae, images_map, positive_prompt, negative_prompt, ref_width, ref_height, mask=None, *, mode="qwenimage21"):
         """qwenimage21 不同尺寸扩图处理（独立，与纯编辑互不共用）。
 
         每张参考图各自 fit-within 等比缩放后居中贴入同一尺寸纯黑画布（四周补黑），
@@ -578,7 +575,7 @@ qwenimage21 用首张已连接参考图判断编辑或扩图。宽高任一为 0
         接了 VAE 时采样起点取整张画布 encode（未接遮罩即等价全图重绘），未接 VAE 时用零 latent。
         pad_info 记录居中偏移 + target_w/h，供编辑对齐节点还原到输入画布尺寸。
         """
-        channels, def_unit, latent_dim = _MODE_SPECS["qwenimage21"]
+        channels, def_unit, latent_dim = _MODE_SPECS[mode]
         vae_unit = _extract_downscale_ratio(vae) if vae is not None else def_unit
 
         ordered_keys = sorted(
