@@ -133,3 +133,28 @@ DLSS 预设保存在 `config/dlssnr_presets.json`，重装或迁移前可备份�
 3. 离线翻译缺少依赖时会尝试联网安装，可查阅 `requirements.txt`；需要离线运行时，请提前安装好依赖与语言模型。
 4. 部分节点已重构，若旧节点未显示新增控件或输出，应从节点菜单重新添加同名节点。旧模型加载节点的 VAE 与设备选值可能因控件顺序调整而错位，请重新检查选择。
 5. 管理器更新失败或怀疑本地文件过旧时，可重新安装本插件。
+
+---
+
+## 石头作品集
+
+以下均为石头独立开发与维护的 ComfyUI 相关作品，欢迎按需选用。
+
+### 1. 石头版 ComfyUI 封装包
+
+开箱即用的 Windows 便携 ComfyUI 整合包，内置便携 Python、常用运行库与石头版 ComfyUI 启动器，解压后即可运行，适合 Windows 10/11 64 位系统。
+
+- 获取方式：请先加入 QQ 群 **33320584**，在群文件中的「**石头版ComfyUI说明文件**」内查看最新下载地址与使用教程。
+
+### 2. ST-tools 石头工具（当前项目）
+
+石头开发的 ComfyUI 自定义节点插件，提供图像处理、模型管理、文本处理、离线翻译和 DLSS 超分神经渲染等节点，并支持在 ComfyUI 启动时加载系统补丁。
+
+- 项目地址：<https://github.com/Rockempires/ST-tools>
+
+### 3. 石头版 ComfyUI 启动器
+
+石头版 ComfyUI 封装包的配套启动器，支持一键启动与安全模式启动、环境诊断与依赖修复、ComfyUI 内核及扩展版本管理、实时日志与下载进度、主题 / 浏览器 / CUDA 设备 / 显存策略设置，以及带 RSA 发布签名校验的静默自更新。
+
+- 项目地址：<https://github.com/Rockempires/ST-Launcher>
+- 最新版本下载：[ST-Launcher Releases](https://github.com/Rockempires/ST-Launcher/releases/latest)
